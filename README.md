@@ -38,12 +38,23 @@ yt-dlp also recommends [deno](https://deno.com/) as a JavaScript runtime. It wor
 
 Keep the URL in quotes. The script first shows the track list it found and only downloads after you confirm with `j`.
 
+### Several videos at once
+
+Pass several URLs, or put one URL per line into a text file (empty lines and lines starting with `#` are ignored):
+
+```powershell
+.venv\Scripts\python.exe mix_splitter.py --list links.txt --yes
+```
+
+Without `--yes`, the script asks before each video. A failed video is skipped, and the failed URLs are listed at the end. `--tracklist`, `--artist` and `--album` only work with a single URL.
+
 | Option | Meaning |
 |---|---|
+| `--list FILE` | load all URLs from a text file |
 | `--tracklist FILE` | use your own track list |
 | `--artist NAME` | set the artist |
 | `--album NAME` | set the album name |
-| `--out FOLDER` | set the output folder |
+| `--out FOLDER` | set the output folder (with several URLs: the parent folder) |
 | `--yes` | start without asking |
 
 Without `--out`, a folder named `Artist - Album` is created next to the script.

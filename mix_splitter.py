@@ -1,6 +1,7 @@
 """Lädt den Ton eines YouTube-Videos und schneidet ihn in einzelne MP3-Titel.
 
-Aufruf:  .venv\\Scripts\\python.exe mix_splitter.py "URL" [Optionen]
+Aufruf:  .venv\\Scripts\\python.exe mix_splitter.py "URL" [weitere URLs] [Optionen]
+         .venv\\Scripts\\python.exe mix_splitter.py --list links.txt
 
 Die Titelliste kommt aus (in dieser Reihenfolge): --tracklist, YouTube-Kapiteln,
 Zeitstempeln in der Beschreibung, Zeitstempeln in einem Kommentar.
@@ -40,6 +41,16 @@ def clean_title(title):
     return re.sub(r"^\d{1,3}\s*[.)]\s*", "", title).strip()
 
 
+def strip_numbering(tracks):
+    """Entfernt eine Nummerierung ohne Punkt ('01 Titel'), wenn fast alle sie haben."""
+    patterns = [re.compile(rf"^0*{n}(?!\d)[\s.):_-]*") for n in range(1, len(tracks) + 1)]
+    hits = sum(bool(p.match(title)) for p, (_, title) in zip(patterns, tracks))
+    if hits < 0.8 * len(tracks):
+        return tracks
+    return [(start, p.sub("", title) or f"Track {n}")
+            for n, (p, (start, title)) in enumerate(zip(patterns, tracks), 1)]
+
+
 def parse_timestamps(text, duration):
     """Liest Zeilen wie '00:05:15 Titel' oder '05:15 - Titel'."""
     tracks = []
@@ -56,7 +67,7 @@ def parse_timestamps(text, duration):
     starts = [start for start, _ in tracks]
     ascending = all(a < b for a, b in zip(starts, starts[1:]))
     if len(tracks) >= 3 and ascending and starts[-1] < duration:
-        return tracks
+        return strip_numbering(tracks)
     return []
 
 
@@ -145,28 +156,24 @@ def split(source, cover, tracks, duration, out, artist, album):
         print(f"  {target.name}  ({clock((end or duration) - start)})")
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="YouTube-Mix in MP3-Titel schneiden")
-    parser.add_argument("url", nargs="?", help="Video-URL (in Anführungszeichen)")
-    parser.add_argument("--tracklist", help="Textdatei mit Zeilen wie '05:15 Titel'")
-    parser.add_argument("--artist", help="Interpret (sonst aus Titel oder Kanal)")
-    parser.add_argument("--album", help="Albumname (sonst aus dem Videotitel)")
-    parser.add_argument("--out", help="Zielordner (sonst 'Interpret - Album' hier)")
-    parser.add_argument("--yes", action="store_true", help="ohne Rückfrage starten")
-    args = parser.parse_args()
+def read_links(path):
+    """Eine URL pro Zeile. Leere Zeilen und Zeilen mit '#' werden übersprungen."""
+    lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    return [line.strip() for line in lines
+            if line.strip() and not line.strip().startswith("#")]
 
-    for tool in ("ffmpeg", "ffprobe"):
-        if not shutil.which(tool):
-            sys.exit(f"{tool} fehlt. Installieren mit: winget install Gyan.FFmpeg")
 
-    url = args.url or input("YouTube-URL: ").strip()
+def process(url, args, batch):
     info = json.loads(ytdlp("-J", url))
 
     head, separator, tail = info["title"].partition(" - ")
     artist = args.artist or (head if separator else info.get("channel") or "Unbekannt")
     album = args.album or (tail if separator else info["title"])
-    out = Path(args.out) if args.out else HERE / safe_name(f"{artist} - {album}")
+    folder = safe_name(f"{artist} - {album}")
+    if not args.out:
+        out = HERE / folder
+    else:
+        out = Path(args.out) / folder if batch else Path(args.out)
 
     tracks, origin = find_tracks(info, url, args.tracklist)
     tracks = strip_artist(tracks, artist)
@@ -187,6 +194,50 @@ def main():
         print("Schneide ...")
         split(source, cover, tracks, info["duration"], out, artist, album)
     print(f"\nFertig: {out}")
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="YouTube-Mix in MP3-Titel schneiden")
+    parser.add_argument("urls", nargs="*", metavar="url",
+                        help="eine oder mehrere Video-URLs (in Anführungszeichen)")
+    parser.add_argument("--list", help="Textdatei mit einer URL pro Zeile")
+    parser.add_argument("--tracklist", help="Textdatei mit Zeilen wie '05:15 Titel'")
+    parser.add_argument("--artist", help="Interpret (sonst aus Titel oder Kanal)")
+    parser.add_argument("--album", help="Albumname (sonst aus dem Videotitel)")
+    parser.add_argument("--out", help="Zielordner, bei mehreren URLs der Oberordner")
+    parser.add_argument("--yes", action="store_true", help="ohne Rückfrage starten")
+    args = parser.parse_args()
+
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            sys.exit(f"{tool} fehlt. Installieren mit: winget install Gyan.FFmpeg")
+
+    urls = list(args.urls)
+    if args.list:
+        urls += read_links(args.list)
+    elif not urls:
+        urls = [input("YouTube-URL: ").strip()]
+    if not urls:
+        sys.exit("Die Liste enthält keine URLs.")
+
+    if len(urls) == 1:
+        process(urls[0], args, batch=False)
+        return
+    if args.tracklist or args.artist or args.album:
+        parser.error("--tracklist, --artist und --album gehen nur mit einer einzelnen URL")
+
+    failed = []
+    for number, url in enumerate(urls, 1):
+        print(f"\n=== {number}/{len(urls)}: {url}")
+        try:
+            process(url, args, batch=True)
+        except (Exception, SystemExit) as error:
+            print(f"Übersprungen: {error}")
+            failed.append(url)
+    print(f"\n{len(urls) - len(failed)} von {len(urls)} fertig.")
+    if failed:
+        sys.exit("Nicht geladen:\n" + "\n".join(failed))
 
 
 if __name__ == "__main__":
